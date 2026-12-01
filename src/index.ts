@@ -31,12 +31,10 @@ import {
   DEFAULT_RATE_LIMIT_PER_IP,
   DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_WALLET_FUNCTIONS,
-  FRIENDBOT_URL,
   IP_HEADERS,
   SERVICE_NAME,
   SIMULATION_SOURCE,
   STELLAR_ADDRESS_LENGTH,
-  TESTNET_RETRY_DURATION_MS,
   UNKNOWN_IP,
 } from "./constants";
 import { declaredSorobanDataProblem } from "./soroban-data";
@@ -170,9 +168,8 @@ function maxTotalFee(env: Env): bigint {
 }
 
 function networkPassphrase(env: Env): string {
-  if (env.NETWORK === "testnet") return Networks.TESTNET;
   if (env.NETWORK === "mainnet") return Networks.PUBLIC;
-  throw new RequestError("NETWORK must be testnet or mainnet", 500);
+  throw new RequestError("NETWORK must be mainnet", 500);
 }
 
 function wasmHashSet(value: string | undefined, name: string): Set<string> {
@@ -736,6 +733,93 @@ async function validateDirectTokenTransfer(
   }
 }
 
+function dappAllowlist(env: Env): Map<string, Set<string>> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(env.ALLOWED_DAPP_CALLS ?? "{}");
+  } catch {
+    throw new RequestError("ALLOWED_DAPP_CALLS must be valid JSON", 500);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new RequestError("ALLOWED_DAPP_CALLS must be an object", 500);
+  }
+  const map = new Map<string, Set<string>>();
+  for (const [id, fns] of Object.entries(raw)) {
+    if (
+      !StrKey.isValidContract(id) ||
+      !Array.isArray(fns) ||
+      !fns.every((f) => typeof f === "string" && f.length > 0)
+    ) {
+      throw new RequestError("ALLOWED_DAPP_CALLS has an invalid entry", 500);
+    }
+    map.set(id, new Set(fns));
+  }
+  return map;
+}
+
+function addressArg(arg: xdr.ScVal | undefined): string | null {
+  if (!arg || arg.type !== "scvAddress") return null;
+  try {
+    return Address.fromScAddress(arg.address).toString();
+  } catch {
+    return null;
+  }
+}
+
+async function validateDappCall(
+  env: Env,
+  invoke: xdr.InvokeContractArgs,
+  auth: xdr.SorobanAuthorizationEntry[]
+): Promise<void> {
+  if (auth.length !== 1) {
+    throw new RequestError("Dapp call must contain exactly one auth entry", 403);
+  }
+  const entry = auth[0];
+  const cred = entry.credentials;
+  if (cred.type !== "sorobanCredentialsAddressV2") {
+    throw new RequestError("Only address-bound V2 wallet credentials are allowed", 403);
+  }
+  const wallet = Address.fromScAddress(cred.addressV2.address).toString();
+  if (!(await walletContractIsAllowed(env, wallet))) {
+    throw new RequestError("Signer is not an approved wallet", 403);
+  }
+
+  const root = entry.rootInvocation;
+  const rootFn = root.function;
+  if (
+    rootFn.type !== "sorobanAuthorizedFunctionTypeContractFn" ||
+    !bytesEqual(rootFn.contractFn.toXdr(), invoke.toXdr())
+  ) {
+    throw new RequestError("Auth root does not match func", 403);
+  }
+
+  // Bind the call to the signer: arg 0 must be the signing wallet.
+  if (addressArg(invoke.args[0]) !== wallet) {
+    throw new RequestError("First argument must be the signing wallet", 403);
+  }
+
+  // Sub-invocations: only allowed-token transfers out of this wallet.
+  for (const sub of root.subInvocations) {
+    const subFn = sub.function;
+    if (
+      subFn.type !== "sorobanAuthorizedFunctionTypeContractFn" ||
+      sub.subInvocations.length !== 0
+    ) {
+      throw new RequestError("Unexpected sub-invocation", 403);
+    }
+    // MW check this
+    const fn = subFn.contractFn;
+    const token = Address.fromScAddress(fn.contractAddress).toString();
+    if (
+      fn.functionName.toString() !== "transfer" ||
+      addressArg(fn.args[0]) !== wallet ||
+      !(await tokenContractIsAllowed(env, token))
+    ) {
+      throw new RequestError("Unexpected sub-invocation", 403);
+    }
+  }
+}
+
 async function validateFuncSubmission(
   env: Env,
   body: Extract<SubmissionBody, { mode: "func" }>
@@ -784,8 +868,13 @@ async function validateFuncSubmission(
     }
   } else if (func.type === "hostFunctionTypeInvokeContract") {
     const invoke = func.invokeContract;
+    const functionName = invoke.functionName.toString()
+    const contractId = Address.fromScAddress(invoke.contractAddress).toString();
+
     if (invoke.functionName.toString() === "transfer") {
       await validateDirectTokenTransfer(env, invoke, auth);
+    } else if (dappAllowlist(env).get(contractId)?.has(functionName)) {
+      await validateDappCall(env, invoke, auth);  
     } else {
       await validateWalletInvocation(env, invoke, auth);
     }
@@ -992,17 +1081,6 @@ export function extractMissingAccount(errorMessage: string): string | null {
   return StrKey.isValidEd25519PublicKey(candidate) ? candidate : null;
 }
 
-async function fundWithFriendbot(account: string): Promise<boolean> {
-  try {
-    return (
-      await fetch(`${FRIENDBOT_URL}?addr=${encodeURIComponent(account)}`)
-    ).ok;
-  } catch (error) {
-    console.error("Friendbot funding failed:", error);
-    return false;
-  }
-}
-
 app.get("/", (c) =>
   c.json({ status: "ok", service: SERVICE_NAME, network: c.env.NETWORK })
 );
@@ -1032,9 +1110,6 @@ app.post("/", async (c) => {
     }
 
     const client = createClient(c.env, storedKey.apiKey);
-    const isTestnet = c.env.NETWORK === "testnet";
-    const deadline = isTestnet ? Date.now() + TESTNET_RETRY_DURATION_MS : 0;
-    const fundedAccounts = new Set<string>();
 
     while (true) {
       try {
@@ -1059,16 +1134,9 @@ app.post("/", async (c) => {
         const missingAccount = extractMissingAccount(message);
         if (
           !missingAccount ||
-          !isTestnet ||
-          deadline <= Date.now() ||
           missingAccount === SHARED_DEPLOYER
         ) {
           throw submitError;
-        }
-        if (!fundedAccounts.has(missingAccount)) {
-          if (await fundWithFriendbot(missingAccount)) {
-            fundedAccounts.add(missingAccount);
-          }
         }
       }
     }

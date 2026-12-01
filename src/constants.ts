@@ -13,9 +13,6 @@ export const SERVICE_NAME = "smart-account-relayer-proxy";
 // Network URLs
 // ============================================================================
 
-/** Stellar Friendbot URL for testnet funding */
-export const FRIENDBOT_URL = "https://friendbot.stellar.org";
-
 // ============================================================================
 // API Key Configuration
 // ============================================================================
@@ -42,9 +39,6 @@ export const STELLAR_ADDRESS_LENGTH = 56;
 // ============================================================================
 // Retry Configuration
 // ============================================================================
-
-/** Duration to retry on testnet when channel accounts need funding (5 minutes) */
-export const TESTNET_RETRY_DURATION_MS = 5 * 60 * 1000;
 
 // ============================================================================
 // Abuse Prevention
