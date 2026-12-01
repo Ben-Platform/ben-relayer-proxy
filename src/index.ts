@@ -38,6 +38,7 @@ import {
   UNKNOWN_IP,
 } from "./constants";
 import { declaredSorobanDataProblem } from "./soroban-data";
+import { parse } from "hono/utils/cookie";
 
 interface StoredApiKey {
   apiKey: string;
@@ -427,22 +428,29 @@ function parseSubmissionBody(text: string): SubmissionBody {
   const body = value as Record<string, unknown>;
   const keys = Object.keys(body);
   const hasXdr = typeof body.xdr === "string" && body.xdr.length > 0;
+
+  const hasValidFunc = 
+    typeof body.func === "string" && body.func.length > 0
+
+  // MW only needs to validate schema shape
   const hasFuncAuth =
-    typeof body.func === "string" &&
-    body.func.length > 0 &&
+    hasValidFunc &&
     Array.isArray(body.auth) &&
-    body.auth.length > 0 &&
+    // body.auth.length === 0 means no auth required
     body.auth.every((entry) => typeof entry === "string" && entry.length > 0);
+    
   if (!hasXdr && !hasFuncAuth) {
     throw new RequestError(
       "Request must include 'xdr' OR ('func' and 'auth')"
     );
   }
+
   if (hasXdr && hasFuncAuth) {
     throw new RequestError(
       "Request must include 'xdr' OR ('func' and 'auth'), not both"
     );
   }
+
   if (hasXdr) {
     if (keys.some((key) => key !== "xdr")) {
       throw new RequestError("The xdr mode accepts only the 'xdr' field");
@@ -733,7 +741,7 @@ async function validateDirectTokenTransfer(
   }
 }
 
-function dappAllowlist(env: Env): Map<string, Set<string>> {
+function parseDappAllowlist(env: Env): Map<string, DappPolicy> {
   let raw: unknown;
   try {
     raw = JSON.parse(env.ALLOWED_DAPP_CALLS ?? "{}");
@@ -743,17 +751,28 @@ function dappAllowlist(env: Env): Map<string, Set<string>> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new RequestError("ALLOWED_DAPP_CALLS must be an object", 500);
   }
-  const map = new Map<string, Set<string>>();
-  for (const [id, fns] of Object.entries(raw)) {
-    if (
-      !StrKey.isValidContract(id) ||
-      !Array.isArray(fns) ||
-      !fns.every((f) => typeof f === "string" && f.length > 0)
-    ) {
-      throw new RequestError("ALLOWED_DAPP_CALLS has an invalid entry", 500);
+
+  const map = new Map<string, DappPolicy>();
+
+  for (const [contractId, entries] of Object.entries(raw)) {
+    const allowed = new Set<string>();
+    const authless = new Set<string>();
+
+    for (const entry of entries) {
+      if (entry.endsWith(":authless")) {
+        const fnName = entry.slice(0, -":authless".length);
+        if (fnName) {
+          allowed.add(fnName);
+          authless.add(fnName);
+        }
+      } else {
+        allowed.add(entry);
+      }
     }
-    map.set(id, new Set(fns));
+
+    map.set(contractId, { allowed, authless });
   }
+
   return map;
 }
 
@@ -769,8 +788,18 @@ function addressArg(arg: xdr.ScVal | undefined): string | null {
 async function validateDappCall(
   env: Env,
   invoke: xdr.InvokeContractArgs,
-  auth: xdr.SorobanAuthorizationEntry[]
+  auth: xdr.SorobanAuthorizationEntry[],
+  noAuthRequired: Boolean
 ): Promise<void> {
+  // no auth required
+  if(noAuthRequired) {
+    if (auth.length !== 0) {
+      throw new RequestError("Auth-less dapp call must not contain auth entries", 403);
+    }
+
+    return;
+  }
+
   if (auth.length !== 1) {
     throw new RequestError("Dapp call must contain exactly one auth entry", 403);
   }
@@ -819,6 +848,12 @@ async function validateDappCall(
     }
   }
 }
+
+type DappPolicy = {
+  allowed: Set<string>;
+  authless: Set<string>;
+};
+
 
 async function validateFuncSubmission(
   env: Env,
@@ -870,11 +905,12 @@ async function validateFuncSubmission(
     const invoke = func.invokeContract;
     const functionName = invoke.functionName.toString()
     const contractId = Address.fromScAddress(invoke.contractAddress).toString();
+    const policy = parseDappAllowlist(env).get(contractId);
 
     if (invoke.functionName.toString() === "transfer") {
       await validateDirectTokenTransfer(env, invoke, auth);
-    } else if (dappAllowlist(env).get(contractId)?.has(functionName)) {
-      await validateDappCall(env, invoke, auth);  
+    } else if (policy?.allowed.has(functionName)) {
+      await validateDappCall(env, invoke, auth, policy.authless.has(functionName));  
     } else {
       await validateWalletInvocation(env, invoke, auth);
     }
@@ -1096,6 +1132,9 @@ app.post("/", async (c) => {
       c.header("Retry-After", String(retryAfter));
       return c.json({ success: false, error: "Rate limit exceeded" }, 429);
     }
+
+    // MW
+    // console.log(`INCOMING POST: ${await c.req.raw.clone().text()}`)
 
     const body = parseSubmissionBody(await c.req.text());
     await validateSubmission(c.env, body);

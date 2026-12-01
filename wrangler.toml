@@ -49,7 +49,7 @@ ALLOWED_WALLET_CONTRACT_IDS = ""
 # Optional CSV of approved custom token contract IDs. Empty permits only Stellar Asset Contracts.
 ALLOWED_TOKEN_CONTRACT_IDS = ""
 # Optional dapps we approve [contract_id:[fn1, fn2, ...]]
-ALLOWED_DAPP_CALLS = '{"CDL74RF5BLYR2YBLCCI7F5FB6TPSCLKEJUBSD2RSVWZ4YHF3VMFAIGWA":["plant","work","harvest"]}'
+ALLOWED_DAPP_CALLS = '{"CDL74RF5BLYR2YBLCCI7F5FB6TPSCLKEJUBSD2RSVWZ4YHF3VMFAIGWA":["plant","work:authless","harvest:authless"]}'
 ALLOWED_WALLET_FUNCTIONS = "execute,upgrade,add_policy,remove_policy,add_signer,remove_signer,add_context_rule,remove_context_rule,batch_add_signer,update_context_rule_name,update_context_rule_valid_until"
 MAX_RESOURCE_FEE_STROOPS = "2400000"
 MAX_TOTAL_FEE_STROOPS = "2500000"
