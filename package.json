@@ -1,0 +1,19 @@
+{
+  "name": "smart-account-relayer-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@openzeppelin/relayer-plugin-channels": "^0.21.1",
+    "@stellar/stellar-sdk": "^17.4.0",
+    "hono": "^4.13.16"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.2",
+    "wrangler": "^4.130.0"
+  }
+}

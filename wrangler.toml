@@ -1,0 +1,56 @@
+name = "smart-account-relayer-proxy"
+main = "src/index.ts"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# KV Namespace for storing API keys per IP
+# Create KV namespace:
+# wrangler kv namespace create API_KEYS
+[[kv_namespaces]]
+binding = "API_KEYS"
+id = "da72486416414cba8641562e4b0f40c5"
+# For preview/dev:
+# preview_id = "<your-preview-kv-namespace-id>"
+
+[[durable_objects.bindings]]
+name = "RATE_LIMIT_DO"
+class_name = "RequestRateLimiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RequestRateLimiter"]
+
+# Increase CPU limit for long-running retries on testnet.
+# On testnet, if Relayer channel accounts are missing (after testnet reset),
+# we fund them via friendbot and retry for up to 5 minutes.
+# Network wait time (fetch calls) doesn't count toward CPU time.
+# Mainnet uses default limit since no retries occur there.
+#[limits]
+#cpu_ms = 300_000
+
+[vars]
+# Network this instance serves
+NETWORK = "mainnet"
+RELAYER_BASE_URL = "https://channels.openzeppelin.com"
+STELLAR_RPC_URL = "https://rpc.lightsail.network/"
+# Android origin doesn't set ORIGIN header
+ALLOWED_ORIGINS = "https://myben.xyz"
+# Ben Wallet deployer
+ALLOWED_DEPLOYER_ADDRESSES = "GCYIDZT4AOME4RA4L224AOYW4TKJ4Q6S5OVXVIG6GR2CCIJE3RUH53GB"
+# https://github.com/stellar/smart-account-kit/blob/main/docs/deployments-stellar-accounts-0.8-2026-10-25.md
+# Account builds a sponsored wallet call may run: stellar-accounts v0.8.0
+# (c514d35e…)
+ALLOWED_ACCOUNT_WASM_HASHES = "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
+# Account builds a sponsored deployment may install. Empty falls back to
+# ALLOWED_ACCOUNT_WASM_HASHES. The demo deploys only stellar-accounts v0.8.0.
+ALLOWED_DEPLOY_WASM_HASHES = "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1"
+# CDL74RF5BLYR2YBLCCI7F5FB6TPSCLKEJUBSD2RSVWZ4YHF3VMFAIGWA
+ALLOWED_WALLET_CONTRACT_IDS = ""
+# Optional CSV of approved custom token contract IDs. Empty permits only Stellar Asset Contracts.
+ALLOWED_TOKEN_CONTRACT_IDS = ""
+ALLOWED_WALLET_FUNCTIONS = "execute,upgrade,add_policy,remove_policy,add_signer,remove_signer,add_context_rule,remove_context_rule,batch_add_signer,update_context_rule_name,update_context_rule_valid_until"
+MAX_RESOURCE_FEE_STROOPS = "2400000"
+MAX_TOTAL_FEE_STROOPS = "2500000"
+RATE_LIMIT_WINDOW_SECONDS = "30"
+RATE_LIMIT_PER_IP = "5"
+RATE_LIMIT_GLOBAL = "50"
