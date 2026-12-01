@@ -1104,42 +1104,27 @@ app.post("/", async (c) => {
     const storedKey = await getOrCreateApiKey(c.env, ip);
     if (!storedKey) {
       throw new RequestError(
-        "Could not obtain API key. Service may be misconfigured.",
-        500
-      );
+        "Could not obtain API key. Service may be misconfigured.", 500);
     }
 
     const client = createClient(c.env, storedKey.apiKey);
 
-    while (true) {
-      try {
-        const result =
-          body.mode === "xdr"
-            ? await client.submitTransaction({ xdr: body.xdr })
-            : await client.submitSorobanTransaction({
-                func: body.func,
-                auth: body.auth,
-              });
-        return c.json({
-          success: true,
-          data: {
-            transactionId: result.transactionId,
-            hash: result.hash,
-            status: result.status,
-          },
-        });
-      } catch (submitError) {
-        const message =
-          submitError instanceof Error ? submitError.message : String(submitError);
-        const missingAccount = extractMissingAccount(message);
-        if (
-          !missingAccount ||
-          missingAccount === SHARED_DEPLOYER
-        ) {
-          throw submitError;
-        }
-      }
-    }
+    const result =
+      body.mode === "xdr"
+        ? await client.submitTransaction({ xdr: body.xdr })
+        : await client.submitSorobanTransaction({
+            func: body.func,
+            auth: body.auth,
+          });
+
+    return c.json({
+      success: true,
+      data: {
+        transactionId: result.transactionId,
+        hash: result.hash,
+        status: result.status,
+      },
+    });
   } catch (error) {
     console.error("Relayer submission error:", error);
     if (error instanceof RequestError) {
